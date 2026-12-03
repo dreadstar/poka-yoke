@@ -1,0 +1,252 @@
+# ============================================================
+# Telemetry Injection Config — openclaw-podman (multi-language)
+# ============================================================
+#
+# Structure:
+#   appflow.project_id              top-level; canonical identifier
+#   appflow.environments.<env>      per-env endpoint + optional
+#                                   per-language override
+#   appflow.pacing                  shared batch-processor tuning
+#   appflow.languages.<lang>.*      per-language config
+#
+# Environment selection is passed explicitly by the pipeline
+# (--environment / APPFLOW_ENV); no default is defined here.  The
+# pipeline hardcodes "dev" as its fallback.
+#
+# Per-language override semantics (environments.<env>.<lang>):
+#   "NONE"      -> processor=none, NoOp tracer, endpoint unused
+#   "ADB_PROXY" -> processor=adb-proxy, ADB transport (Kotlin/Java only)
+#   "<url>"     -> endpoint override, processor from entrypoint config
+#
+# Every field in languages.python.entrypoints is required:
+# fqn, device_id, client_id, adb_serial, lane, phase, processor.
+# ============================================================
+
+appflow:
+  project_id: "ndimensional-chess"
+
+  environments:
+    dev:
+      otlp_endpoint: "http://otel-collector:4318"
+    staging:
+      otlp_endpoint: "https://staging-otel.example.com/v1/traces"
+    production:
+      otlp_endpoint: "https://otel.example.com/v1/traces"
+
+  pacing:
+    queueCapacity: 8192
+    maxExportBatchSize: 64
+    scheduleDelayMs: 500
+    exportTimeoutMs: 30000
+    retryBackoffMs: 500
+    retryMaxAttempts: 3
+
+  languages:
+    python:
+      entrypoints:
+        - fqn: "py:ndchess.main.main"
+          device_id: "${config['agent']['id']}"
+          client_id: ""
+          lane: ""
+          phase: ""
+          processor: "batch"
+          anchor_callee_fqn: "py:ndchess.main.create_config"
+        - fqn: "py:chesslearn.cli.main"
+          device_id: "CLI"
+          client_id: ""
+          lane: ""
+          phase: ""
+          processor: "batch"
+
+      exclusions:
+        fqn_prefixes:
+          - "py:appflow_telemetry."
+        path_globs:
+          - "**/tests/**"
+          - "**/test/**"
+          - "**/conftest.py"
+          - "**/test_*.py"
+          - "**/*_test.py"
+          - "**/build/**"
+          - "**/__pycache__/**"
+          - "**/.pytest_cache/**"
+          - "**/.mypy_cache/**"
+          - "**/.ruff_cache/**"
+          - "**/*_pb2.py"
+          - "**/*_pb2_grpc.py"
+          - "**/migrations/**"
+          - "**/alembic/**"
+
+      callee_rewrite_exclusions:
+        - create_journey_id
+        - create_execution_id
+        - create_session_id
+        - emit_strict_journey_trace
+        - emit_atomic_trace
+        - emit_session_trace
+
+      ipc:
+        use:
+          - "python_http_client"
+          - "python_http_server"
+          - "python_websocket_client"
+          - name: python-websocket-message-receiver
+            use: python_websocket_message_receiver
+            match:
+              fqn_prefixes:
+                - "py:ndchess.game_client.GameClient"
+              names:
+                - "_game_listener"
+
+        custom:
+          - name: external-rest-http
+            role: endpoint_external
+            family: rest
+            medium: http
+            description: "Endpoint for python_http_client — lives outside this graph (cross-language or cross-project)."
+          - name: external-streaming_socket-websocket
+            role: endpoint_external
+            family: streaming_socket
+            medium: websocket
+            description: "Endpoint for python_websocket_client — lives outside this graph."
+          # ─────────────────────────────────────────────────────
+          # aiohttp ClientSession call sites
+          # ─────────────────────────────────────────────────────
+          # `python_http_client` above matches module-level calls
+          # `requests.post(...)`, `httpx.post(...)`, `aiohttp.request(...)`
+          # via receiver_prefixes — but NOT session-method calls like
+          # `self.http_session.post(url, json=payload)`, which have
+          # receiver `self.http_session` (no matching prefix).
+          #
+          # GameClient routes every HTTP call through two helper methods
+          # (_post_json, _get_json).  By naming those two FQNs explicitly
+          # here, the rewriter finds the post()/get() trigger calls inside
+          # their bodies and appends headers={X-Appflow-Journey-Id,
+          # X-Appflow-Caller-Node-Id} at each call-site close-paren.
+          # The inherited payload block already declares:
+          #   write_trigger_callees: [request, get, post, put, patch,
+          #                           delete, head, options]
+          #   write_target_arg_name: "headers"
+          - name: python-aiohttp-session-call
+            inherits: python_http_client
+            role: caller
+            family: rest
+            medium: http
+            description: "aiohttp ClientSession POST/GET call sites inside GameClient helper methods _post_json / _get_json."
+            match:
+              fqn:
+                - "py:ndchess.game_client.GameClient._post_json"
+                - "py:ndchess.game_client.GameClient._get_json"
+
+        origins:
+          - name: origin-summarise-game-trace
+            description: "Journey root — summarise_game_trace reaches 2 IPC boundary node(s)."
+            match:
+              fqn:
+                - "py:ndchess.trace_query.summarise_game_trace"
+          - name: origin-connect-game-socket
+            description: "Journey root — GameClient._connect_game_socket reaches 1 IPC boundary node(s)."
+            match:
+              fqn:
+                - "py:ndchess.game_client.GameClient._connect_game_socket"
+          - name: origin-connect-lobby
+            description: "Journey root — GameClient._connect_lobby reaches 1 IPC boundary node(s)."
+            match:
+              fqn:
+                - "py:ndchess.game_client.GameClient._connect_lobby"
+          - name: origin-summarise-game-trace-2
+            description: "Journey root — summarise_game_trace reaches 2 IPC boundary node(s)"
+            match:
+              fqn:
+                - "py:ndchess.trace_query.summarise_game_trace.4c5b8ef9"
+          - name: origin-connect-game-socket-2
+            description: "Journey root — GameClient._connect_game_socket reaches 1 IPC boundary node(s)"
+            match:
+              fqn:
+                - "py:ndchess.game_client.GameClient._connect_game_socket.755b1853"
+          - name: origin-connect-lobby-2
+            description: "Journey root — GameClient._connect_lobby reaches 1 IPC boundary node(s)"
+            match:
+              fqn:
+                - "py:ndchess.game_client.GameClient._connect_lobby.76a726bc"
+
+        threshold: 0.60
+
+    typescript:
+      entrypoints:
+        # Node server — matches `npm start` (node server.js).  The
+        # handler implementation lives in gsm-server.js (imported by
+        # server.js); server.js is the process entrypoint so telemetry
+        # initializes at process start.
+        - fqn: "ts:ndchess_game_space_model.server"
+          device_id: "game-space-model-server"
+          client_id: ""
+          lane: ""
+          phase: ""
+          processor: "batch"
+        # Vite/React viewer — src/viewer2/src/App.jsx is the app-level
+        # component.  main.jsx is the React DOM root; App.jsx is the
+        # natural initialization point for browser telemetry.
+        - fqn: "ts:ndchess_game_space_model.src.viewer2.src.App"
+          device_id: "game-space-model-viewer"
+          client_id: ""
+          lane: ""
+          phase: ""
+          processor: "batch"
+
+      exclusions:
+        path_globs:
+          - "**/node_modules/**"
+          - "**/dist/**"
+          - "**/build/**"
+          - "**/tests/**"
+          - "**/test/**"
+          - "**/*.test.js"
+          - "**/*.test.jsx"
+          - "**/*.test.ts"
+          - "**/*.test.tsx"
+          # Nested legacy duplicate of src/; contains GameSpaceViewer(orig).js.
+          - "**/src/src/**"
+
+      # ------------------------------------------------------------
+      # ipc
+      # ------------------------------------------------------------
+      #
+      # Match names are graph node labels, which for Express handlers
+      # registered as inline arrow functions are auto-generated from
+      # the route path: `app.post('/api/gsm/init', ...)` produces
+      # `route__api_gsm_init`.  These replace the placeholder
+      # `handleInit`-style names that were present before the actual
+      # server.js route registration was reviewed.
+      #
+      ipc:
+        use:
+          - name: js-http-server-express
+            use: js_http_server_express
+            match:
+              names:
+                [
+                  route__api_gsm_init,
+                  route__api_gsm_update,
+                  route__api_gsm_ranked_moves,
+                  route__api_gsm_is_in_check,
+                  route__api_gsm_is_checkmate,
+                  route__api_gsm_material_balance,
+                  route__api_gsm_project_move,
+                  route__api_gsm_delete,
+                ]
+        origins:
+          - name: origin-gsm-http-handler
+            match:
+              names:
+                [
+                  route__api_gsm_init,
+                  route__api_gsm_update,
+                  route__api_gsm_ranked_moves,
+                  route__api_gsm_is_in_check,
+                  route__api_gsm_is_checkmate,
+                  route__api_gsm_material_balance,
+                  route__api_gsm_project_move,
+                  route__api_gsm_delete,
+                ]
+        threshold: 0.60

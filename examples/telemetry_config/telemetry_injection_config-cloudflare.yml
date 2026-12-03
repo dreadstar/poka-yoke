@@ -1,0 +1,155 @@
+# ============================================================
+# Telemetry Injection Config — ndchess (multi-language)
+# ============================================================
+#
+# Single source of truth for all AppFlow telemetry configuration.
+# Consumed at plan time by the language-specific planner
+# (instrumentation_planner_js.py for typescript).  All values are
+# baked into the emitted initialize() call — there is no runtime
+# config file, no generated JSON, no prebuild step.  YAML here,
+# literals in source, canonical.
+#
+# Structure:
+#   appflow.project_id       top-level; shared by every language
+#   appflow.environments     top-level; per-env endpoint + optional
+#                            per-language override
+#   appflow.pacing           top-level; shared by every language
+#   appflow.languages.<lang> per-language: entrypoints, exclusions,
+#                            callee_rewrite_exclusions, ipc
+#
+# Environment selection:
+#   APPFLOW_ENV env var, else appflow.default_environment.
+#
+# Per-language override semantics (environments.<env>.<lang>):
+#   "NONE"      -> processor=none, NoOp tracer, endpoint unused
+#   "ADB_PROXY" -> processor=adb-proxy, ADB transport, endpoint unused
+#   "<url>"     -> endpoint override, processor stays as entrypoint-
+#                  selected or default ("batch")
+# ============================================================
+
+appflow:
+  project_id: "ndimensional-chess"
+
+  environments:
+    dev:
+      otlp_endpoint: "http://192.168.68.118:4318/v1/traces"
+    staging:
+      otlp_endpoint: "https://staging-otel.example.com/v1/traces"
+    production:
+      otlp_endpoint: "https://otel.example.com/v1/traces"
+  default_environment: "dev"
+
+  # Behavioral tuning — split by processor so it's clear what each
+  # language's library consumes.
+  #
+  # processor: "batch" (stock OTel BatchSpanProcessor + retry wrapper):
+  #   queueCapacity / scheduleDelayMs →
+  #     OTel maxQueueSize / scheduledDelayMillis
+  #   retryBackoffMs / retryMaxAttempts →
+  #     RetryingSpanExporter wraps the OTLP exporter (stock Batch has no
+  #     internal retry; this fills the gap)
+  #
+  # processor: "custom-batch" (TypeScript-only; pacing.ts port of
+  # Kotlin's PacingSpanProcessor):
+  #   Uses all fields in this block.  Byte-based queue/chunk bounds,
+  #   pressure signaling, EWMA adaptive pacing.  Not consumed by
+  #   "batch" — retained for the custom-batch path and future parity.
+  pacing:
+    # ── Stock OTel batch (used by processor: "batch") ──
+    queueCapacity: 8192 # → max_queue_size
+    scheduleDelayMs: 500 # → schedule_delay_millis (quiet-path latency bound)
+    retryBackoffMs: 500 # → retry wrapper base delay
+    retryMaxAttempts: 3 # → attempts before span loss
+
+    # ── Custom batch (processor: "custom-batch" only) ──
+    maxQueueBytes: 31457280 # 30 MB
+    chunkMaxBytes: 131072 # 128 KB POST ceiling ≈ 100 spans × 1268 B
+    flushBudgetMs: 5000
+    sendBackoffMs: 0 # back-to-back; endpoint speed is the rate
+    overflowPolicy: "drop_newest"
+    pressureSignaling: true
+    pressureWarnAtDepth: 6144 # 75% of queueCapacity
+    pressureClearAtDepth: 4096 # 50% of queueCapacity
+
+  languages:
+    typescript:
+      entrypoints:
+        # Worker entry — module id reflects the nearest package.json's
+        # `name` (ndchess-worker → ndchess_worker) plus the scan path
+        # minus a trailing `index`.
+        - fqn: "ts:ndchess_worker.src"
+          device_id: "Cloudflare"
+          processor: "cf-workers"
+          wrangler_config: "worker/wrangler.toml"
+          lane: ""
+          phase: ""
+        # Frontend entry — ndchess-frontend package, App.jsx.
+        - fqn: "ts:ndchess_frontend.src.App"
+          device_id: "browser"
+          processor: "batch"
+          html_entrypoint: "frontend/index.html"
+          lane: ""
+          phase: ""
+      # Functions excluded from instrumentation ENTIRELY — no prologue,
+      # no signature threading, no caller-side argument append; the
+      # nodes stay byte-identical to baseline.  These are the project's
+      # own pre-existing third-party OTLP / tracing implementation
+      # (independent of the AppFlow helper library).  Prefixes match
+      # node FQNs before the trailing .<hash> signature suffix.  Mirrors
+      # the python family's `exclusions.fqn_prefixes`.
+      exclusions:
+        fqn_prefixes:
+          - "ts:ndchess_worker.src._generateHex"
+          - "ts:ndchess_worker.src._extractOrCreateTraceContext"
+          - "ts:ndchess_worker.src.createTraceSpan"
+          - "ts:ndchess_worker.src.withTraceSpan"
+          - "ts:ndchess_worker.src._flushSpansToOTLP"
+      # Helpers excluded from telemetry callsite threading.  These are
+      # pure utilities whose signatures take positional parameters
+      # (defaults included) that would be corrupted if the instrumenter
+      # appended __appflow_journey_id/__appflow_node_id at close-paren
+      # without explicit padding.  Their prologues still emit spans;
+      # only the caller-side argument append is skipped.
+      callee_rewrite_exclusions:
+        - createJsonResponse
+        - notifyAgentHub
+      # ------------------------------------------------------------
+      # ipc
+      # ------------------------------------------------------------
+      # Internal boundary call sites — library invocations where we
+      # intercept the payload:
+      #   wire write: augment outgoing payload with X-Appflow-Journey-Id
+      #               + X-Appflow-Caller-Node-Id before library call
+      #   wire read:  extract those headers from an inbound payload
+      #               before it reaches the app handler
+      #
+      # Exclusions are call sites whose counterpart is external to this
+      # source graph — no interception possible, no telemetry ids cross.
+      # ------------------------------------------------------------
+      ipc:
+        use:
+          - name: js-http-client
+            use: js_http_client
+            match:
+              external_callees:
+                - "fetch"
+            exclude:
+              fqn_prefixes:
+                - "ts:ndchess_worker.src.mastodonAuth."
+                - "ts:ndchess_worker.src._flushSpansToOTLP"
+                - "ts:ndchess_worker.src.moltbotGameAgent.MoltbotGameAgent.verifyAuth"
+          - name: js-http-server
+            use: js_http_server
+            match:
+              names:
+                - "fetch"
+          - name: js-websocket-client
+            use: js_websocket_client
+            match:
+              external_callees:
+                - "send"
+          - name: js-websocket-server
+            use: js_websocket_server
+            match:
+              names:
+                - "webSocketMessage"

@@ -1,0 +1,110 @@
+# tempo-config.yaml
+# Tempo 3.0.3 monolithic mode (target: all)
+# Optimized for traces that are complete upon receipt.
+# Verified against Tempo 3.0 migration guide and live-store reference.
+
+stream_over_http_enabled: true
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9095
+  log_level: info
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+          cors:
+            allowed_origins:
+              - "http://localhost:5175"
+            allowed_headers:
+              - "Content-Type"
+              - "Content-Encoding"
+            max_age: 7200
+
+# ── Live-store (replaces ingester) ────────────────────────────────────
+live_store:
+  # Trace becomes idle and flushes to WAL when no new spans arrive
+  # for this duration. Your traces arrive complete, so 0s is valid.
+  max_trace_idle: 0s
+
+  # Hard ceiling on how long a trace stays in memory regardless of
+  # activity. Must be >= max_trace_idle. Default 30s.
+  max_trace_live: 30s
+
+  # Cut the head block when this much time passes.
+  max_block_duration: 5m
+
+  # Cut the head block when it hits this size.
+  max_block_bytes: 100000000
+
+# ── Backend scheduler (replaces compactor) ────────────────────────────
+backend_scheduler:
+  provider:
+    compaction:
+      compaction:
+        compaction_window: 1h
+        max_block_bytes: 100000000
+        block_retention: 24h
+        compacted_block_retention: 1h
+        compaction_cycle: 30s
+
+# ── Storage ───────────────────────────────────────────────────────────
+storage:
+  trace:
+    backend: local
+
+    # blocklist_poll now lives under storage.trace, not querier
+    blocklist_poll: 10s
+
+    # Block configuration centralized here in 3.0
+    block:
+      bloom_filter_false_positive: .05
+
+    wal:
+      path: /tmp/tempo/wal
+    local:
+      path: /tmp/tempo/blocks
+
+    pool:
+      max_workers: 100
+      queue_depth: 10000
+
+# ── Metrics generator (disabled) ─────────────────────────────────────
+metrics_generator:
+  processor:
+    span_metrics:
+      dimensions:
+        - http.request.method
+        - url.path
+        - http.response.status_code
+        - service.version
+    service_graphs:
+      dimensions:
+        - http.request.method
+        - url.path
+        - http.response.status_code
+        - service.version
+  registry:
+    collection_interval: 5s
+    external_labels:
+      source: tempo
+  storage:
+    path: /tmp/tempo/generator/wal
+
+# ── Overrides (scoped format for 3.0) ────────────────────────────────
+overrides:
+  defaults:
+    compaction:
+      block_retention: 24h
+      compaction_window: 1h
+    metrics_generator:
+      processors: [service-graphs, span-metrics]
+      generate_native_histograms: both
+
+usage_report:
+  reporting_enabled: false

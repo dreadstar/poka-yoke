@@ -1,0 +1,163 @@
+# ============================================================
+# Telemetry Injection Config — Java/Kotlin family
+# ============================================================
+#
+# Canonical cross-family settings live under `appflow:`.  Canonical
+# per-family settings live under `appflow.languages.<lang>:`.  The
+# Java family id is `java` — it covers both Kotlin and Java
+# sources, which share the JVM/Android target.
+#
+# Java/Kotlin-specific tool configuration (interfaces, defaults,
+# foreground_service) has no cross-family canonical analogue and
+# remains top-level, matching the pre-refactor layout.
+# ============================================================
+
+
+appflow:
+
+  project_id: orbot-abhaya-android
+
+  environments:
+    dev:
+      otlp_endpoint: "adb"
+    staging:
+      otlp_endpoint: "https://staging-otel.example.com/v1/traces"
+    production:
+      otlp_endpoint: "https://otel.example.com/v1/traces"
+
+  pacing:
+    queueCapacity: 2048
+    maxExportBatchSize: 512
+    scheduleDelayMs: 5000
+    exportTimeoutMs: 30000
+    retryBackoffMs: 1000
+    retryMaxAttempts: 3
+
+  languages:
+
+    java:
+
+      # Android application modules in this repo run in separate OS
+      # processes.  Each gets its own Application.onCreate (or first
+      # Activity.onCreate when no custom Application exists), and each
+      # must call AppFlowTelemetry.initialize before any instrumented
+      # emit fires.  One configure_at entry per application module.
+      #
+      # Each configure_at is a self-contained target:
+      #   fqn: <required>             function where initialize(...) is emitted
+      #   anchor_callee_fqn: <opt>    if set, init is emitted AFTER this
+      #                               callee's call site inside fqn (lets
+      #                               pre-init work like device-id lookup
+      #                               run first); if absent, init emitted
+      #                               at top of fqn's body
+      entrypoints:
+        - fqn: android-startup
+          processor: pacing
+          configure_at:
+            # :app module — OrbotApp is the custom Application
+            - fqn: jv:org.torproject.android.OrbotApp.onCreate
+            # :abhaya-sensor-android:app module — no custom Application
+            # declared in its manifest, so first Activity.onCreate is the
+            # earliest init point that runs in that process
+            - fqn: jv:com.ustadmobile.meshrabiya.sensor.MainActivity.onCreate
+
+      exclusions:
+        fqn_prefixes:
+          - "jv:com.breakthroughtek.appflow.telemetry."
+          - "jv:com.ustadmobile.meshrabiya.test."
+          - "jv:com.ustadmobile.meshrabiya.sensor.test."
+          - "jv:org.torproject.android.test."
+          - "jv:org.torproject.meshrabiya.compute.security.tests."
+        path_globs:
+          - "**/src/test/**"
+          - "**/src/androidTest/**"
+          - "**/src/testFixtures/**"
+          - "**/src/connectedTest/**"
+          - "**/test/**"
+          - "**/androidTest/**"
+          - "**/testFixtures/**"
+          - "**/test-app/**"
+          - "**/test-shared/**"
+          - "**/test-utils/**"
+          - "**/testdata/**"
+          - "**/build/**"
+          - "**/*Test.kt"
+          - "**/*Test.java"
+          - "**/*Tests.kt"
+          - "**/*Tests.java"
+          - "**/*TestSupport.kt"
+
+
+      callee_rewrite_exclusions:
+        - emitStrictJourneyTrace
+        - emitAtomicTrace
+        - emitSessionTrace
+        - createJourneyId
+        - createExecutionId
+        - telemetryNodeId
+
+      ipc:
+        custom:
+          - name: trailer
+            role: both
+            family: pubsub
+            medium: mesh
+            description: >
+              Meshrabiya VirtualPacket transport.  Journey id and
+              caller node id ride as a trailer on the payload.
+              Producers wrap the payload expression via
+              AppFlowPacketTrailer.wrapPayload; consumers read with
+              AppFlowPacketTrailer.domainPayloadSize; route methods
+              source their prologue from AppFlowPacketTrailer.decode.
+            payload:
+              kind: trailer
+              library_class: "com.breakthroughtek.appflow.telemetry.AppFlowPacketTrailer"
+              producer_sites:
+                - fqn: "jv:com.ustadmobile.meshrabiya.mmcp.MmcpMessage.toVirtualPacket"
+                  payload_local: "packetPayload"
+                - fqn: "jv:com.ustadmobile.meshrabiya.service.MeshEcosystemMessage.toVirtualPacket"
+                  payload_local: "payload"
+                - fqn: "jv:com.ustadmobile.meshrabiya.vnet.broadcast.BroadcastMessageHandler.sendBroadcast"
+                  payload_local: "packetPayload"
+                - fqn: "jv:com.ustadmobile.meshrabiya.vnet.broadcast.BroadcastMessageHandler.resendChunks"
+                  payload_local: "packetPayload"
+                - fqn: "jv:com.ustadmobile.meshrabiya.vnet.broadcast.BroadcastMessageHandler.sendNackRequest"
+                  payload_local: "nackPayload"
+              consumer_sites:
+                - fqn: "jv:com.ustadmobile.meshrabiya.mmcp.MmcpMessage.Companion.fromVirtualPacket"
+                  packet_param: "packet"
+                - fqn: "jv:com.ustadmobile.meshrabiya.vnet.VirtualNode.processRoutePacket"
+                  packet_param: "packet"
+                - fqn: "jv:com.ustadmobile.meshrabiya.vnet.VirtualNode.onIncomingMmcpMessage"
+                  packet_param: "virtualPacket"
+                - fqn: "jv:com.ustadmobile.meshrabiya.vnet.VirtualNode.computeBroadcastId"
+                  packet_param: "packet"
+                - fqn: "jv:com.ustadmobile.meshrabiya.vnet.broadcast.BroadcastMessageHandler.onReceiveBroadcastPacket"
+                  packet_param: "packet"
+              prologue_rebind:
+                - fqn: "jv:com.ustadmobile.meshrabiya.vnet.VirtualNode.route"
+                  packet_param: "packet"
+            match:
+              fqn: []
+
+
+# ============================================================
+# Java/Kotlin-specific tool configuration (top-level)
+# ============================================================
+
+interfaces:
+  instrument_declarations: true
+  sam_label_fallback: true
+
+defaults:
+  on_declarations: true
+
+foreground_service:
+  service_class_simple_names:
+    - Service
+    - VpnService
+  contract_callees:
+    - startForeground
+  placement:
+    allow_loops: false
+    allow_lambdas: false
