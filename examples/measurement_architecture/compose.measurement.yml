@@ -1,0 +1,198 @@
+services:
+  # 1. Harness-Independent LLM Gateway (Normalizes token categories & forwards Git/Trial headers)
+  litellm-gateway:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: efc-litellm-gateway
+    restart: unless-stopped
+    ports:
+      - "4000:4000"   # Proxy base URL for IDE harnesses & multi-agent runners
+      - "4001:4001"   # Prometheus metrics endpoint
+    volumes:
+      - ./litellm_config.yaml:/app/config.yaml:ro
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-efc-trial-local}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # OpenTelemetry v2 GenAI semantic conventions (separates reasoning & cache tokens; no message bodies)
+      LITELLM_OTEL_V2: "true"
+      LITELLM_OTEL_INTEGRATION_ENABLE_METRICS: "true"
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false"
+      OTEL_EXPORTER: "otlp_http"
+      OTEL_ENDPOINT: "http://efc-otel-collector:4318"
+      OTEL_SERVICE_NAME: "efc-llm-gateway"
+      PROMETHEUS_MULTIPROC_DIR: "/tmp/prometheus_multiproc"
+    command:
+      - "--config"
+      - "/app/config.yaml"
+      - "--port"
+      - "4000"
+      - "--prometheus_metrics_port"
+      - "4001"
+    depends_on:
+      - efc-otel-collector
+    networks:
+      - efc-measurement-net
+
+  # 2. Vendor-Neutral Collector: Strips Prompt Content, Normalizes Reasoning Tokens, Exports to Langfuse
+  efc-otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.146.0
+    container_name: efc-otel-collector
+    restart: unless-stopped
+    ports:
+      - "14317:4317"  # OTLP gRPC (offset from Tempo 4317)
+      - "14318:4318"  # OTLP HTTP (Claude Code, Cursor, Copilot, MCP servers)
+      - "18889:8889"  # Prometheus scrape endpoint
+    environment:
+      LANGFUSE_BASIC_AUTH: ${LANGFUSE_BASIC_AUTH}
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - ./trial-ledger-export:/var/lib/efc-telemetry
+    depends_on:
+      langfuse-web:
+        condition: service_healthy
+    networks:
+      - efc-measurement-net
+
+  # 3. Self-Hosted Langfuse v3 (Traces, Reasoning/Cache Token Buckets, Closure & Session Views)
+  langfuse-web:
+    image: langfuse/langfuse:3
+    container_name: efc-langfuse-web
+    restart: unless-stopped
+    ports:
+      - "3005:3000"   # Offset from Grafana on 3000
+    environment:
+      NODE_ENV: production
+      NEXTAUTH_URL: http://localhost:3005
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      SALT: ${SALT}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@langfuse-postgres:5432/postgres
+      CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      REDIS_HOST: langfuse-redis
+      REDIS_PORT: 6379
+      REDIS_AUTH: ${REDIS_PASSWORD}
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-efc-trial-org}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-EFC Trial Organization}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-efc-dev-telemetry}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-EFC Dev Telemetry}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-trial@example.com}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-Trial Admin}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD}
+      TELEMETRY_ENABLED: "false"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/public/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    depends_on:
+      - langfuse-postgres
+      - langfuse-clickhouse
+      - langfuse-redis
+      - langfuse-minio
+    networks:
+      - efc-measurement-net
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    container_name: efc-langfuse-worker
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      SALT: ${SALT}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@langfuse-postgres:5432/postgres
+      CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      REDIS_HOST: langfuse-redis
+      REDIS_PORT: 6379
+      REDIS_AUTH: ${REDIS_PASSWORD}
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      TELEMETRY_ENABLED: "false"
+    depends_on:
+      - langfuse-postgres
+      - langfuse-clickhouse
+      - langfuse-redis
+      - langfuse-minio
+    networks:
+      - efc-measurement-net
+
+  langfuse-postgres:
+    image: postgres:17-alpine
+    container_name: efc-langfuse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: postgres
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    networks:
+      - efc-measurement-net
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:24.12-alpine
+    container_name: efc-langfuse-clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+    networks:
+      - efc-measurement-net
+
+  langfuse-redis:
+    image: redis:7-alpine
+    container_name: efc-langfuse-redis
+    restart: unless-stopped
+    command: --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - langfuse_redis_data:/data
+    networks:
+      - efc-measurement-net
+
+  langfuse-minio:
+    image: minio/minio:latest
+    container_name: efc-langfuse-minio
+    restart: unless-stopped
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - langfuse_minio_data:/data
+    networks:
+      - efc-measurement-net
+
+volumes:
+  langfuse_postgres_data:
+  langfuse_clickhouse_data:
+  langfuse_redis_data:
+  langfuse_minio_data:
+
+networks:
+  efc-measurement-net:
+    driver: bridge

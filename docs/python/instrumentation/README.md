@@ -26,7 +26,7 @@ from appflow_telemetry import AppFlowTelemetry
 
 # Initialize once at startup
 AppFlowTelemetry.initialize(
-    project_name="my-python-service",
+    project_id="my-python-service",
     otlp_endpoint="http://localhost:4318/v1/traces",
     device_id="my-machine-001",        # optional; defaults to UUID
     start_default_session=False,       # set True for session-journey mode

@@ -261,7 +261,7 @@ Log files from `pokayoke-control.sh` are always written to `/tmp/pokayoke_bridge
 
 ---
 
-## Generating static graphs (`appflow-cli`)
+## Generating Code graphs (`appflow-cli`)
 
 The `appflow-cli` binary produces the graph JSON the bridge consumes and can also emit a standalone self-contained HTML viewer.
 

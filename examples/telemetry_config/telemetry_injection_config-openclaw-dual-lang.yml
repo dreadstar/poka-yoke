@@ -27,7 +27,7 @@ appflow:
 
   environments:
     dev:
-      otlp_endpoint: "http://otel-collector:4318"
+      otlp_endpoint: "http://otel-collector:4318/v1/traces"
     staging:
       otlp_endpoint: "https://staging-otel.example.com/v1/traces"
     production:

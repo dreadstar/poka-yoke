@@ -67,7 +67,7 @@ cd python && pip install -e .
 ```
 ```python
 from appflow_telemetry import AppFlowTelemetry
-AppFlowTelemetry.initialize(project_name="my-project")
+AppFlowTelemetry.initialize(project_id="my-project")
 AppFlowTelemetry.emitAtomicTrace(name="test", node_id="a", lane="L", phase="p", entry_point="e")
 AppFlowTelemetry.shutdown()
 ```

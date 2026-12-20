@@ -32,7 +32,7 @@ appflow:
 
   environments:
     dev:
-      otlp_endpoint: "http://192.168.68.118:4318/v1/traces"
+      otlp_endpoint: "http://localhost:4318/v1/traces"
     staging:
       otlp_endpoint: "https://staging-otel.example.com/v1/traces"
     production:

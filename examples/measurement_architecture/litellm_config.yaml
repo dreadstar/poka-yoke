@@ -1,0 +1,27 @@
+model_list:
+  - model_name: claude-sonnet
+    litellm_params:
+      model: anthropic/claude-sonnet-4-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: gpt-coding
+    litellm_params:
+      model: openai/gpt-4.1
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: gemini-coding
+    litellm_params:
+      model: gemini/gemini-2.5-pro
+      api_key: os.environ/GEMINI_API_KEY
+
+litellm_settings:
+  callbacks: ["otel", "prometheus"]
+  # Keep prompt/response content out of proxy logs; emit token category & closure metadata only
+  turn_off_message_logging: true
+  redact_user_api_key_info: true
+  extra_headers_to_forward:
+    - x-efc-trial-id
+    - x-efc-task-id
+    - x-efc-project
+    - x-efc-branch
+    - x-efc-commit
+    - x-efc-lane
+    - x-efc-pool

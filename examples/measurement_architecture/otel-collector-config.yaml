@@ -1,0 +1,95 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+
+  # 1. Enforce zero prompt/source-code leakage even if an IDE has content logging on
+  attributes/strip_content:
+    actions:
+      - key: gen_ai.prompt
+        action: delete
+      - key: gen_ai.completion
+        action: delete
+      - key: gen_ai.input.messages
+        action: delete
+      - key: gen_ai.output.messages
+        action: delete
+      - key: langfuse.observation.input
+        action: delete
+      - key: langfuse.observation.output
+        action: delete
+      - key: input.value
+        action: delete
+      - key: output.value
+        action: delete
+
+  # 2. Normalize reasoning token attributes into Langfuse's non-overlapping OTel semconv key
+  #    and map project/branch/commit tags so Langfuse filters & sessions stay correlated.
+  transform/langfuse_normalize:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          # Map generic reasoning_tokens -> reasoning.output_tokens so Langfuse subtracts from output cleanly
+          - set(attributes["gen_ai.usage.reasoning.output_tokens"], attributes["gen_ai.usage.reasoning_tokens"]) where attributes["gen_ai.usage.reasoning.output_tokens"] == nil and attributes["gen_ai.usage.reasoning_tokens"] != nil
+          - delete_key(attributes, "gen_ai.usage.reasoning_tokens")
+          # Promote branch/task/project tags to Langfuse session & trace tags when present
+          - set(attributes["langfuse.session.id"], Concat([attributes["efc.project"], ":", attributes["efc.branch"]], "")) where attributes["langfuse.session.id"] == nil and attributes["efc.project"] != nil and attributes["efc.branch"] != nil
+          - set(attributes["langfuse.trace.metadata.project"], attributes["efc.project"]) where attributes["efc.project"] != nil
+          - set(attributes["langfuse.trace.metadata.branch"], attributes["efc.branch"]) where attributes["efc.branch"] != nil
+          - set(attributes["langfuse.trace.metadata.commit"], attributes["efc.commit"]) where attributes["efc.commit"] != nil
+          - set(attributes["langfuse.trace.metadata.lane"], attributes["efc.lane"]) where attributes["efc.lane"] != nil
+          - set(attributes["langfuse.trace.metadata.pool"], attributes["efc.pool"]) where attributes["efc.pool"] != nil
+
+  resource/trial_defaults:
+    attributes:
+      - key: efc.measurement.schema
+        value: "v2.0"
+        action: upsert
+
+exporters:
+  # Self-hosted Langfuse OTLP HTTP trace ingestion endpoint
+  otlphttp/langfuse:
+    endpoint: "http://langfuse-web:3000/api/public/otel"
+    headers:
+      Authorization: "Basic ${LANGFUSE_BASIC_AUTH}"
+    tls:
+      insecure: true
+
+  # Normalized GenAI metrics (input, output, cache, reasoning, tool_calls) for Prometheus/Grafana
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+    namespace: "efc_trial"
+    resource_to_telemetry_conversion:
+      enabled: true
+
+  # Append-only raw JSONL audit log for independent partner analyst verification
+  file/audit_ledger:
+    path: /var/lib/efc-telemetry/events.jsonl
+    rotation:
+      max_megabytes: 100
+      max_days: 180
+      max_backups: 20
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [resource/trial_defaults, attributes/strip_content, transform/langfuse_normalize, batch]
+      exporters: [otlphttp/langfuse, file/audit_ledger]
+    metrics:
+      receivers: [otlp]
+      processors: [resource/trial_defaults, attributes/strip_content, batch]
+      exporters: [prometheus, file/audit_ledger]
+    logs:
+      receivers: [otlp]
+      processors: [resource/trial_defaults, attributes/strip_content, batch]
+      exporters: [file/audit_ledger]

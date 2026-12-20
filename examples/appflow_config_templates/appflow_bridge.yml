@@ -1,0 +1,66 @@
+tempo:
+  query_url: http://localhost:3100
+  otlp_url:  http://localhost:4318/v1/traces   # optional; derived if omitted
+  verbose: true
+
+prometheus:
+  url: http://localhost:9090
+bridge_port: 8080
+bridge_host: 0.0.0.0
+initial_project: demo-project
+poll_interval_s: 5.0
+metric_interval_s: 15.0
+lookback_s: 120
+max_seen_cache: 10000
+projects_root:  ./projects/
+
+projects:
+  demo-project:
+    service_name: demo-project
+    service_pattern: '*'
+    graph_path: ./projects/demo-project/appflow_graph.json
+    project_path: ./projects/demo-project/
+    session_id_attribute: appflow.session_id
+    client_id_attribute: appflow.client_id
+    lane_definitions:
+      - attribute: appflow.lane
+        value: CLIENT
+        lane: CLIENT
+
+# The following is for Android App project.  This section provides settings for 
+# the ADB listener. `device_project_map`should contain a list of the adb device ids 
+# followed by the project-id for which it is reporting
+# adb:
+#   buffer_size: 20000          # Default buffer size for log entries
+#   flush_interval_ms: 100      # Default flush interval in milliseconds
+#   device_project_map:
+#     30870044498806E: demo-project
+#     LPL11BL3f1c96e3: demo-project
+client_palette:
+  - '#4A90D9'
+  - '#E67E22'
+  - '#27AE60'
+  - '#8E44AD'
+  - '#E74C3C'
+  - '#1ABC9C'
+heatmap:
+  latency_warn_ms: 200
+  latency_crit_ms: 500
+  error_rate_warn: 0.01
+  error_rate_crit: 0.05
+session:
+  ttl_s: 3600
+  evict_interval: 300
+  snapshot_dir: ./projects/demo-project/snapshots
+entry_points:
+  span_attributes:
+    appflow.entry_point: 'true'
+  operation_name_patterns:
+    - ^onClick
+    - ^onStart
+    - ^onDeviceJoined
+    - ^receiveBroadcast
+  node_id_patterns:
+    - UserAction\.
+    - DeviceManager\.connect
+  chain_idle_timeout_ms: 30000
