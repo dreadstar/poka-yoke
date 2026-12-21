@@ -402,8 +402,7 @@ require an implementor to keep the declared name. Both sides are skipped
 together, which is what keeps the overrides matching.
 
 Measured on this project: 40 interfaces, of which 19 have two or more
-abstract members (196 of 213 declarations, including all 109 of
-`MeshrabiyaApi`) and are safe to touch, while 21 have fewer than two. The
+abstract members (196 of 213 declarations, ) and are safe to touch, while 21 have fewer than two. The
 label fallback adds about 1% of methods to the skip set. Both behaviours
 are configurable through `interfaces.instrument_declarations` and
 `interfaces.sam_label_fallback`.

@@ -29,19 +29,14 @@ pluginManagement {
 
 In your project's `build.gradle.kts` (the **root** project, or the module where you want graph generation):
 
-kotlin
-
-1
-
-2
-
-3
+```kotlin
 
 plugins {
 
     id("com.breakthroughtek.poka-yoke.graph-generator") version "1.0.0"
 
 }
+```
 
 The plugin is published under group `com.breakthroughtek.poka-yoke` with artifact `appflow-graph-generator`. The plugin marker artifact is automatically resolved from Maven Central.
 
@@ -49,41 +44,7 @@ The plugin is published under group `com.breakthroughtek.poka-yoke` with artifac
 
 The plugin registers a task named `generateAppFlowGraph`. Configure it in your `build.gradle.kts`:
 
-kotlin
-
-1
-
-2
-
-3
-
-4
-
-5
-
-6
-
-7
-
-8
-
-9
-
-10
-
-11
-
-12
-
-13
-
-14
-
-15
-
-16
-
-17
+```kotlin
 
 import com.breakthroughtek.pokayoke.graphgenerator.GenerateGraphTask
 
@@ -110,14 +71,14 @@ tasks.named<GenerateGraphTask\>("generateAppFlowGraph") {
     projectRoot.set(layout.projectDirectory)
 
 }
+```
 
 ## 4\. Run the Task
 
-bash
-
-1
+```bash
 
 ./gradlew generateAppFlowGraph
+```
 
 The task produces a JSON graph artifact at `build/appflow-graph/graph.json` (by default). This artifact is consumed by the AppFlow instrumentation pipeline (Python/JS skills).
 

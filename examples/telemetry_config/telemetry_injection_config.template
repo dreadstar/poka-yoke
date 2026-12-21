@@ -1,0 +1,261 @@
+# ==============================================================================
+# AppFlow / Poka Yoke — Telemetry Injection Config Template
+# ==============================================================================
+# Starter configuration covering the unified schema across Python, TypeScript,
+# and Java/Kotlin. Remove unused language blocks and replace <placeholders>
+# with values for your project.
+#
+# Reference rules:
+#   - Only fields under `appflow:` are required at top level.
+#   - Omit optional keys you do not need.
+#   - Expressions wrapped in "${...}" are emitted verbatim as source code
+#     (unquoted); plain strings are emitted as string literals.
+#   - Node IDs (fqn) accept either bare `<family>:<path>` or hash-suffixed
+#     `<family>:<path>.<hash8>` forms where supported by your graph.
+# ==============================================================================
+
+appflow:
+  project_id: "<project-id>"
+  default_environment: "dev"          # optional; pipeline fallback is typically "dev"
+
+  environments:
+    dev:
+      otlp_endpoint: "http://localhost:4318/v1/traces"
+      # Optional per-language override:
+      #   "NONE"      -> no-op exporter / tracer
+      #   "ADB_PROXY" -> ADB logcat transport (Java/Android only)
+      #   "<url>"     -> environment endpoint override
+      # java: "adb"
+    staging:
+      otlp_endpoint: "https://staging-otel.example.com/v1/traces"
+    production:
+      otlp_endpoint: "https://otel.example.com/v1/traces"
+    offline:
+      otlp_endpoint: "none"
+
+  pacing:
+    # Core batch/pacing keys (required for Java; shared/optional otherwise)
+    queueCapacity: 2048
+    maxExportBatchSize: 512
+    scheduleDelayMs: 500
+    exportTimeoutMs: 30000
+    retryBackoffMs: 500
+    retryMaxAttempts: 3
+
+    # Optional extended byte/backpressure tuning (batch/custom-batch paths)
+    # maxQueueBytes: 31457280
+    # chunkMaxBytes: 131072
+    # flushBudgetMs: 5000
+    # sendBackoffMs: 0
+    # overflowPolicy: "drop_newest"
+    # pressureSignaling: true
+    # pressureWarnAtDepth: 6144
+    # pressureClearAtDepth: 4096
+
+  languages:
+    # --------------------------------------------------------------------------
+    # Python (remove if not used)
+    # --------------------------------------------------------------------------
+    python:
+      entrypoints:
+        - fqn: "py:<module>.<entry_function>"
+          device_id: "<device-id-or-${expr}>"
+          processor: "batch"          # "batch" | "simple"
+          # client_id: ""             # optional
+          # lane: ""                  # optional
+          # phase: ""                 # optional
+          # anchor_callee_fqn: "py:<module>.<init_helper>"  # optional
+
+      exclusions:
+        fqn_prefixes:
+          - "py:appflow_telemetry."
+        path_globs:
+          - "**/tests/**"
+          - "**/test/**"
+          - "**/conftest.py"
+          - "**/test_*.py"
+          - "**/*_test.py"
+          - "**/build/**"
+          - "**/__pycache__/**"
+
+      callee_rewrite_exclusions:
+        - create_journey_id
+        - create_execution_id
+        - create_session_id
+        - emit_strict_journey_trace
+        - emit_atomic_trace
+        - emit_session_trace
+
+      ipc:
+        use:
+          - "python_http_client"
+          # - "python_http_server"
+          # - "python_websocket_client"
+          # Object form when scoping to specific classes/methods:
+          # - name: "<display-name>"
+          #   use: "<catalog_transport_id>"
+          #   match:
+          #     fqn_prefixes:
+          #       - "py:<module>.<Class>"
+          #     names:
+          #       - "<handler_name>"
+        custom: []
+        # Example external boundary marker:
+        #   - name: "external-rest-http"
+        #     role: "endpoint_external"
+        #     family: "rest"
+        #     medium: "http"
+        #     description: "Out-of-graph HTTP endpoint."
+        #
+        # Example inherited helper/session call site:
+        #   - name: "custom-http-session-call"
+        #     inherits: "python_http_client"
+        #     role: "caller"
+        #     family: "rest"
+        #     medium: "http"
+        #     description: "Session-method HTTP calls inside helper methods."
+        #     match:
+        #       fqn:
+        #         - "py:<module>.<Class>.<helper_method>"
+        origins: []
+        #   - name: "origin-<entry>"
+        #     description: "Journey root reaching IPC boundary."
+        #     match:
+        #       fqn:
+        #         - "py:<module>.<function>"
+        threshold: 0.60
+
+    # --------------------------------------------------------------------------
+    # TypeScript / JavaScript (remove if not used)
+    # --------------------------------------------------------------------------
+    typescript:
+      entrypoints:
+        - fqn: "ts:<package>.<entry>"
+          device_id: "<device-id-or-${expr}>"
+          processor: "batch"          # "batch" | "simple" (or runtime-specific)
+          # client_id: ""             # optional
+          # lane: ""                  # optional
+          # phase: ""                 # optional
+          # anchor_callee_fqn: "ts:<package>.<init_helper>"  # optional
+          # wrangler_config: "<path/to/wrangler.toml>"       # optional
+          # html_entrypoint: "<path/to/index.html>"          # optional
+
+      exclusions:
+        fqn_prefixes: []              # optional
+        path_globs:
+          - "**/node_modules/**"
+          - "**/dist/**"
+          - "**/build/**"
+          - "**/tests/**"
+          - "**/test/**"
+          - "**/*.test.js"
+          - "**/*.test.jsx"
+          - "**/*.test.ts"
+          - "**/*.test.tsx"
+
+      callee_rewrite_exclusions: []   # optional helper names to skip caller-side threading
+
+      ipc:
+        use: []
+        # Example object-form entry (keep `exclude` as a sibling of `match`):
+        #   - name: "js-http-client"
+        #     use: "js_http_client"
+        #     match:
+        #       external_callees:
+        #         - "fetch"
+        #     exclude:
+        #       fqn_prefixes:
+        #         - "ts:<package>.<excluded_module>."
+        #   - name: "js-http-server-express"
+        #     use: "js_http_server_express"
+        #     match:
+        #       names:
+        #         - "<route_handler_label>"
+        custom: []
+        origins: []
+        #   - name: "origin-http-handler"
+        #     match:
+        #       names:
+        #         - "<route_handler_label>"
+        threshold: 0.60
+
+    # --------------------------------------------------------------------------
+    # Java / Kotlin / Android (remove if not used)
+    # --------------------------------------------------------------------------
+    java:
+      entrypoints:
+        # Option A: Android startup initializer
+        - fqn: "android-startup"
+          processor: "pacing"         # required when otlp_endpoint is "adb"
+          configure_at:
+            - fqn: "jv:<pkg>.<AppOrActivity>.onCreate"
+              # anchor_callee_fqn: "jv:<pkg>.<Helper>.init"  # optional
+
+        # Option B: Explicit non-Android JVM entrypoint
+        # - fqn: "jv:<pkg>.Main.main"
+        #   device_id: "<device-id-or-${expr}>"
+        #   processor: "batch"        # "pacing" | "simple" | "batch"
+
+      exclusions:
+        fqn_prefixes:
+          - "jv:com.breakthroughtek.appflow.telemetry."
+        path_globs:
+          - "**/src/test/**"
+          - "**/src/androidTest/**"
+          - "**/build/**"
+          - "**/*Test.kt"
+          - "**/*Test.java"
+
+      callee_rewrite_exclusions:
+        - emitStrictJourneyTrace
+        - emitAtomicTrace
+        - emitSessionTrace
+        - createJourneyId
+        - createExecutionId
+        - telemetryNodeId
+
+      # JVM/Android-specific options (preferred placement under languages.java)
+      interfaces:
+        instrument_declarations: true
+        sam_label_fallback: true
+
+      defaults:
+        on_declarations: true
+
+      foreground_service:
+        service_class_simple_names:
+          - Service
+          - VpnService
+        contract_callees:
+          - startForeground
+        placement:
+          allow_loops: false
+          allow_lambdas: false
+
+      ipc:
+        use: []
+        #   - "http_client"
+        #   - "http_server"
+        custom: []
+        # Example payload-carrying custom transport:
+        #   - name: "<transport-name>"
+        #     role: "both"            # "producer" | "consumer" | "both"
+        #     family: "<family>"
+        #     medium: "<medium>"
+        #     description: "<description>"
+        #     payload:
+        #       kind: "<kind>"
+        #       library_class: "<fqcn>"
+        #       producer_sites:
+        #         - fqn: "jv:<pkg>.<Class>.<method>"
+        #           payload_local: "<local_var>"
+        #       consumer_sites:
+        #         - fqn: "jv:<pkg>.<Class>.<method>"
+        #           packet_param: "<param_name>"
+        #       prologue_rebind:
+        #         - fqn: "jv:<pkg>.<Class>.<method>"
+        #           packet_param: "<param_name>"
+        #     match:
+        #       fqn: []
+        origins: []
+        threshold: 0.60
